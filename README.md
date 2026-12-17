@@ -28,7 +28,7 @@ Implementation allows to be run on Solana (tested despite current max transactio
 - `shake_extract(shake_ctx: &mut [u64; 26]) -> [u64; SHAKE_EXTRACT_OUT_CAPACITY_WORDS]`
     - Extracts ("squeezes") the full constant-time oversample (11 permutations). Kept as the A/B reference.
 - `shake_extract_vartime(shake_ctx: &mut [u64; 26]) -> [u64; SHAKE_VARTIME_WORDS]`
-    - Squeezes only the 9 rate blocks the variable-time sampler needs (the production verify path).
+    - Returns a fixed nine-block batch. Production verification consumes SHAKE rate blocks directly.
 
 ### Modular Arithmetic (Montgomery)
 
@@ -74,6 +74,8 @@ assert!(valid);
 ```
 
 ## Benchmarks
+
+See [VERIFY_ROUND2.md](VERIFY_ROUND2.md) for the current verifier and [VERIFY_BENCHMARKS.md](VERIFY_BENCHMARKS.md) for the first pass. Measurements below are historical.
 
 The primary benchmark is **deterministic and CPU-load-agnostic**: it counts the exact number of
 instructions executed by `verify` under valgrind/callgrind (via `iai-callgrind`).

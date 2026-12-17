@@ -2,21 +2,21 @@ use crate::constants::{M8, Q, Q0I, R_M8};
 
 /// Performs Montgomery modular multiplication for the modulus `Q`.
 ///
-/// Computes `(a * b) * Q0I mod Q`, using 16-bit arithmetic with precomputed Montgomery constants.
+/// Computes `a * b * R^-1 mod Q` for R = 2^16 and a*b < Q*R.
 ///
 /// # Parameters
 /// - `a`: The first operand (`u16`).
-/// - `b`: The second operand (`u16`).
+/// - `b`: The second operand (canonical for all internal calls).
 ///
 /// # Returns
 /// The Montgomery product of `a` and `b` as a `u16`, reduced modulo `Q`.
 #[inline(always)]
 pub fn mq_montymul(a: u16, b: u16) -> u16 {
-    let res: u32 = (a as u32) * (b as u32);
-    let m = (res as u16).wrapping_mul(Q0I);
-    let t = ((res + m as u32 * Q as u32) >> 0x10) as u16;
-
-    t.wrapping_sub(((t.wrapping_sub(Q) >> 15).wrapping_sub(1)) & Q)
+    // Subtractive REDC. The two products have identical low halves because
+    // -Q0I is Q^{-1} modulo 2^16. Both high halves are below Q for b < Q.
+    let m = a.wrapping_mul(b.wrapping_mul(Q0I.wrapping_neg()));
+    let high = |x: u16, y: u16| ((u32::from(x) * u32::from(y)) >> 16) as u16;
+    mq_sub(high(a, b), high(m, Q))
 }
 
 /// Performs modular addition: `(a + b) mod Q`.

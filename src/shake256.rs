@@ -419,7 +419,6 @@ fn chi_iota_pi_step_2(p: *mut u64, round_constant: u64) {
 #[inline(always)]
 pub fn process_block(shake_ctx: &mut [u64; 26]) {
     let shake_ptr = shake_ctx.as_mut_ptr();
-    let shake_constants_ptr = SHAKE_ROUND_CONSTANTS.as_ptr();
 
     unsafe {
         let p1 = shake_ptr.add(1);
@@ -436,66 +435,13 @@ pub fn process_block(shake_ctx: &mut [u64; 26]) {
         *p17 = !*p17;
         *p20 = !*p20;
 
-        // unrolling rounds
-        theta_rho_step_1(shake_ptr);
-        chi_iota_step_1(shake_ptr, *shake_constants_ptr);
-        theta_rho_step_2(shake_ptr);
-        chi_iota_pi_step_2(shake_ptr, *shake_constants_ptr.add(0x1));
-
-        theta_rho_step_1(shake_ptr);
-        chi_iota_step_1(shake_ptr, *shake_constants_ptr.add(0x2));
-        theta_rho_step_2(shake_ptr);
-        chi_iota_pi_step_2(shake_ptr, *shake_constants_ptr.add(0x3));
-
-        theta_rho_step_1(shake_ptr);
-        chi_iota_step_1(shake_ptr, *shake_constants_ptr.add(0x4));
-        theta_rho_step_2(shake_ptr);
-        chi_iota_pi_step_2(shake_ptr, *shake_constants_ptr.add(0x5));
-
-        theta_rho_step_1(shake_ptr);
-        chi_iota_step_1(shake_ptr, *shake_constants_ptr.add(0x6));
-        theta_rho_step_2(shake_ptr);
-        chi_iota_pi_step_2(shake_ptr, *shake_constants_ptr.add(0x7));
-
-        theta_rho_step_1(shake_ptr);
-        chi_iota_step_1(shake_ptr, *shake_constants_ptr.add(0x8));
-        theta_rho_step_2(shake_ptr);
-        chi_iota_pi_step_2(shake_ptr, *shake_constants_ptr.add(0x9));
-
-        theta_rho_step_1(shake_ptr);
-        chi_iota_step_1(shake_ptr, *shake_constants_ptr.add(0xa));
-        theta_rho_step_2(shake_ptr);
-        chi_iota_pi_step_2(shake_ptr, *shake_constants_ptr.add(0xb));
-
-        theta_rho_step_1(shake_ptr);
-        chi_iota_step_1(shake_ptr, *shake_constants_ptr.add(0xc));
-        theta_rho_step_2(shake_ptr);
-        chi_iota_pi_step_2(shake_ptr, *shake_constants_ptr.add(0xd));
-
-        theta_rho_step_1(shake_ptr);
-        chi_iota_step_1(shake_ptr, *shake_constants_ptr.add(0xe));
-        theta_rho_step_2(shake_ptr);
-        chi_iota_pi_step_2(shake_ptr, *shake_constants_ptr.add(0xf));
-
-        theta_rho_step_1(shake_ptr);
-        chi_iota_step_1(shake_ptr, *shake_constants_ptr.add(0x10));
-        theta_rho_step_2(shake_ptr);
-        chi_iota_pi_step_2(shake_ptr, *shake_constants_ptr.add(0x11));
-
-        theta_rho_step_1(shake_ptr);
-        chi_iota_step_1(shake_ptr, *shake_constants_ptr.add(0x12));
-        theta_rho_step_2(shake_ptr);
-        chi_iota_pi_step_2(shake_ptr, *shake_constants_ptr.add(0x13));
-
-        theta_rho_step_1(shake_ptr);
-        chi_iota_step_1(shake_ptr, *shake_constants_ptr.add(0x14));
-        theta_rho_step_2(shake_ptr);
-        chi_iota_pi_step_2(shake_ptr, *shake_constants_ptr.add(0x15));
-
-        theta_rho_step_1(shake_ptr);
-        chi_iota_step_1(shake_ptr, *shake_constants_ptr.add(0x16));
-        theta_rho_step_2(shake_ptr);
-        chi_iota_pi_step_2(shake_ptr, *shake_constants_ptr.add(0x17));
+        // Each pair restores the lane layout. All 24 round constants are consumed.
+        for pair in SHAKE_ROUND_CONSTANTS.chunks_exact(2) {
+            theta_rho_step_1(shake_ptr);
+            chi_iota_step_1(shake_ptr, pair[0]);
+            theta_rho_step_2(shake_ptr);
+            chi_iota_pi_step_2(shake_ptr, pair[1]);
+        }
 
         *p1 = !*p1;
         *p2 = !*p2;

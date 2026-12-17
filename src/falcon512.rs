@@ -3,7 +3,7 @@ use crate::{
         errors::E_INVALID_PUBLIC_KEY, FALCON_PK_SIZE, GMB, IGMB, LOGN, M, N, NONCE_LEN,
         OVER_SAMPLING, Q, R2, SIG_COMP_MAXSIZE,
     },
-    shake256::{shake_extract_vartime, shake_flip, shake_inject},
+    shake256::{shake_flip, shake_inject},
     utils::{mq_montymul, mq_sub, revert, sign_extend_u16_to_u32, swap_byte_pairs},
 };
 
@@ -24,14 +24,30 @@ fn handle_hash_to_point_bytes_pair(pair: u64) -> u16 {
 
 const REJECT_THRESHOLD: u16 = 5 * Q;
 
-/// Append accepted draws in stream order, stopping at N or the end of the slice.
+/// Append accepted raw draws in stream order, stopping at N or the end of the slice.
 fn append_draws(extracted: &[u64], x: &mut [u16; N], mut count: usize) -> usize {
-    for &word in extracted {
+    let mut words = extracted.iter();
+    // With four free slots no individual draw can overrun the output.
+    while count <= N - 4 {
+        let Some(&word) = words.next() else {
+            return count;
+        };
+        let swapped = swap_byte_pairs(word);
+        for shift in [0, 16, 32, 48] {
+            let draw = (swapped >> shift) as u16;
+            x[count] = draw;
+            count += usize::from(draw < REJECT_THRESHOLD);
+        }
+    }
+    if count == N {
+        return count;
+    }
+    for &word in words {
         let swapped = swap_byte_pairs(word);
         for shift in [0, 16, 32, 48] {
             let draw = (swapped >> shift) as u16;
             if draw < REJECT_THRESHOLD {
-                x[count] = draw % Q;
+                x[count] = draw;
                 count += 1;
                 if count == N {
                     return count;
@@ -46,6 +62,10 @@ fn append_draws(extracted: &[u64], x: &mut [u16; N], mut count: usize) -> usize 
 /// Verification uses a resumable stream instead.
 pub fn hash_to_point_vartime(extracted: &[u64], x: &mut [u16; N]) {
     assert_eq!(append_draws(extracted, x, 0), N, "insufficient SHAKE draws");
+    // Only reduce accepted draws. This independent pass can vectorize.
+    for c in x {
+        *c %= Q;
+    }
 }
 
 /// The initial batch ends on a rate boundary. Continue with the next permutation
@@ -55,6 +75,10 @@ pub(crate) fn sample_stream(ctx: &mut [u64; 26], first: &[u64], x: &mut [u16; N]
     while count < N {
         crate::shake256::process_block(ctx);
         count = append_draws(&ctx[..crate::constants::SHAKE256_RATE_WORDS], x, count);
+    }
+    // Only reduce accepted draws. This independent pass can vectorize.
+    for c in x {
+        *c %= Q;
     }
 }
 
@@ -598,7 +622,18 @@ pub fn distance(s1: &[u16; N], s2: &[u16; N]) -> u32 {
 /// # Returns
 /// `true` if the vector is considered "short" (acceptable as a signature), otherwise `false`.
 pub fn is_short(s1: &[u16; N], s2: &[u16; N]) -> bool {
-    distance(s1, s2) <= 34034726
+    // Each lane saturates above the acceptance bound. A saturated lane
+    // alone guarantees rejection. All 16 lanes sum exactly in u64.
+    let mut acc = [0u32; 16];
+    for input in [s1, s2] {
+        for chunk in input.chunks_exact(16) {
+            for j in 0..16 {
+                let v = chunk[j] as i16 as i32;
+                acc[j] = acc[j].saturating_add((v * v) as u32);
+            }
+        }
+    }
+    acc.iter().map(|&x| x as u64).sum::<u64>() <= 34034726
 }
 
 /// Decodes the public key into an internal format.
@@ -667,44 +702,94 @@ pub fn mq_decode(x: &mut [u16; N], input: &[u8; FALCON_PK_SIZE], offset: usize) 
 ///   - The decoded vector as `[u16; N]`
 ///   - The number of bytes read, or zero on failure. Callers must check the length.
 pub fn comp_decode(input: &[u8]) -> ([u16; N], usize) {
-    let mut out = [0u16; N];
-    let mut v = 0usize;
-    let mut acc = 0u16;
-    let mut acc_len = 0u32;
-
-    for coefficient in &mut out {
-        let Some(&byte) = input.get(v) else { return ([0; N], 0); };
-        v += 1;
-        acc = (acc << 8) | u16::from(byte);
-        let b = acc >> acc_len;
-        let mut magnitude = b & 0x7f;
-        let negative = b & 0x80 != 0;
-        loop {
-            if acc_len == 0 {
-                let Some(&byte) = input.get(v) else { return ([0; N], 0); };
-                v += 1;
-                acc = (acc << 8) | u16::from(byte);
-                acc_len = 8;
-            }
-            acc_len -= 1;
-            if (acc >> acc_len) & 1 != 0 {
-                break;
-            }
-            magnitude += 128;
-            if magnitude > 2047 {
-                return ([0; N], 0);
-            }
-        }
-        if negative && magnitude == 0 {
-            return ([0; N], 0);
-        }
-        *coefficient = if negative { magnitude.wrapping_neg() } else { magnitude };
-    }
-    // The compressed encoding requires all unused low bits to be zero.
-    if acc & ((1u16 << acc_len) - 1) != 0 {
+    // Every coefficient has an eight-bit header and at least one unary bit.
+    if input.len() < N * 9 / 8 {
         return ([0; N], 0);
     }
-    (out, v)
+    if input.len() == N * 9 / 8 {
+        return decode_minimum(input);
+    }
+    let mut out = [0; N];
+    let mut bit = 0usize;
+    const GROUP: usize = 5;
+    const BULK: usize = N / GROUP * GROUP;
+
+    // The usual five coefficients fit in one big-endian word. A long unary
+    // run can cross the window. Retry only that group in pairs if necessary.
+    #[inline(always)]
+    fn group(input: &[u8], bit: usize, chunk: &mut [u16]) -> Option<usize> {
+        let rest = input.get(bit / 8..)?;
+        let word = if let Some(bytes) = rest.first_chunk::<8>() {
+            u64::from_be_bytes(*bytes)
+        } else {
+            // Padding cannot fabricate the 1 terminating a unary code.
+            let mut tail = [0u8; 8];
+            tail[..rest.len()].copy_from_slice(rest);
+            u64::from_be_bytes(tail)
+        };
+        let mut buf = word << (bit & 7);
+        let mut used = 0usize;
+        let mut invalid = 0u16;
+        for item in chunk {
+            let high = (buf << 8).leading_zeros();
+            let sign = ((buf as i64) >> 63) as u16;
+            let mag = ((buf >> 56) as u16 & 127) | ((high as u16) << 7);
+            // Negative zero sets every bit. A run above 15 sets bit 11 or higher.
+            invalid |= if mag == 0 { sign } else { mag };
+            *item = (mag ^ sign).wrapping_sub(sign);
+            // The shift may wrap only on a missing terminator, flagged above.
+            buf = (buf << 9).wrapping_shl(high);
+            used += 9 + high as usize;
+        }
+        if invalid > 2047 || (bit & 7) + used > 64 {
+            return None;
+        }
+        Some(bit + used)
+    }
+    #[cold]
+    fn retry(input: &[u8], mut bit: usize, chunk: &mut [u16]) -> Option<usize> {
+        // At most two 24-bit encodings plus seven leading bits fit comfortably
+        // in a word. Failure at this width is always a malformed encoding.
+        for pair in chunk.chunks_mut(2) {
+            bit = group(input, bit, pair)?;
+        }
+        Some(bit)
+    }
+    for chunk in out[..BULK].chunks_exact_mut(GROUP) {
+        let Some(next) = group(input, bit, chunk).or_else(|| retry(input, bit, chunk)) else {
+            return ([0; N], 0);
+        };
+        bit = next;
+    }
+    let Some(bit) = group(input, bit, &mut out[BULK..]) else {
+        return ([0; N], 0);
+    };
+    let bytes = bit.div_ceil(8);
+    if input[bytes - 1] & ((1u8 << (bit.wrapping_neg() & 7)) - 1) != 0 {
+        return ([0; N], 0);
+    }
+    (out, bytes)
+}
+
+/// At exactly 576 bytes every coefficient must fit in nine bits. Eight
+/// consecutive codes occupy nine whole bytes, so each batch starts aligned.
+#[cold]
+fn decode_minimum(input: &[u8]) -> ([u16; N], usize) {
+    let mut out = [0u16; N];
+    for (bytes, items) in input.chunks_exact(9).zip(out.chunks_exact_mut(8)) {
+        for j in 0..8 {
+            let pair = u16::from_be_bytes([bytes[j], bytes[j + 1]]);
+            let code = (pair >> (7 - j)) & 0x1ff;
+            // Each code ends in a one. The sign-only form encodes negative zero.
+            if code & 1 == 0 || code == 0x101 {
+                return ([0; N], 0);
+            }
+            let magnitude = (code >> 1) & 127;
+            let sign = (code >> 8).wrapping_neg();
+            items[j] = (magnitude ^ sign).wrapping_sub(sign);
+        }
+    }
+    (out, input.len())
 }
 
 /// Internal signature verification routine.
@@ -826,15 +911,9 @@ pub fn verify(nonce_msg: &[u8], sig: &[u8], pk_ntt_fmt: &[u16; N]) -> bool {
     shake_inject(&mut shake_ctx, &nonce_msg);
     shake_flip(&mut shake_ctx);
 
-    // Squeeze only the 9 rate blocks the variable-time sampler needs (Finding B), not the 11 the
-    // constant-time oversample required.
-    let extracted = shake_extract_vartime(&mut shake_ctx);
-
     let mut hash_nonce_msg = [0u16; N];
-
-    // Verification input is public - use the variable-time rejection sampler (Falcon's verify
-    // path), not the constant-time sorting network. Produces the identical challenge `c`.
-    sample_stream(&mut shake_ctx, &extracted, &mut hash_nonce_msg);
+    // Consume whole SHAKE rate blocks directly until N public draws are accepted.
+    sample_stream(&mut shake_ctx, &[], &mut hash_nonce_msg);
 
     let mut s1 = [0u16; N];
 

@@ -1,7 +1,7 @@
 use crate::{
     constants::{N, NONCE_LEN, Q, SIG_COMP_MAXSIZE},
     falcon512::{
-        comp_decode, distance, hash_to_point_vartime, mq_intt, mq_ntt, mq_poly_montymul_ntt,
+        comp_decode, distance, sample_stream, mq_intt, mq_ntt, mq_poly_montymul_ntt,
         mq_poly_sub,
     },
     shake256::{shake_extract_vartime, shake_flip, shake_inject},
@@ -21,7 +21,7 @@ pub fn verify_distance_raw(
         let s2_ptr = s2.as_ptr();
 
         for i in 0..N {
-            *s1_ptr.add(i) = *s2_ptr.add(i) + (Q & (0 - (*s2_ptr.add(i) >> 0xf)));
+            *s1_ptr.add(i) = (*s2_ptr.add(i)).wrapping_add(Q & (*s2_ptr.add(i) >> 15).wrapping_neg());
         }
     }
 
@@ -39,7 +39,7 @@ pub fn verify_distance_raw(
         let s1_ptr = s1.as_mut_ptr();
 
         for i in 0..N {
-            *s1_ptr.add(i) = *s1_ptr.add(i) - (Q & (0 - (q_shr_1 - *s1_ptr.add(i) >> 0xf)));
+            *s1_ptr.add(i) = (*s1_ptr.add(i)).wrapping_sub(Q & (q_shr_1.wrapping_sub(*s1_ptr.add(i)) >> 15).wrapping_neg());
         }
     }
 
@@ -52,7 +52,7 @@ pub fn verify_distance(nonce_msg: &[u8], sig: &[u8], pk_ntt_fmt: &[u16; N]) -> u
 
     // sig must have a minimum length of 42 bytes
     // sig type must have the correct sig length in the pub key
-    if sig_len < 1 || sig_len > SIG_COMP_MAXSIZE as usize || nonce_msg.len() == NONCE_LEN as usize {
+    if sig_len < 1 || sig_len > SIG_COMP_MAXSIZE as usize || nonce_msg.len() <= NONCE_LEN as usize {
         return 0;
     }
 
@@ -76,7 +76,7 @@ pub fn verify_distance(nonce_msg: &[u8], sig: &[u8], pk_ntt_fmt: &[u16; N]) -> u
     let mut hash_nonce_msg = [0u16; N];
 
     // Mirror the production `verify` path: 9-block squeeze + variable-time hash-to-point.
-    hash_to_point_vartime(&extracted, &mut hash_nonce_msg);
+    sample_stream(&mut shake_ctx, &extracted, &mut hash_nonce_msg);
 
     let mut s1 = [0u16; N];
 

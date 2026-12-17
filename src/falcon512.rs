@@ -16,93 +16,45 @@ use crate::{
 /// The resulting field element as `u16`.
 #[inline(always)]
 fn handle_hash_to_point_bytes_pair(pair: u64) -> u16 {
-    let mut r = pair - (24578 & ((pair - 24578 >> 63) - 1));
-
-    r = r - (24578 & (((r - 24578) >> 63) - 1));
-    r = r - (12289 & (((r - 12289) >> 63) - 1));
-
-    (r | ((pair - 61445) >> 63) - 1) as u16
+    let r = pair - (24578 & ((pair.wrapping_sub(24578) >> 63).wrapping_sub(1)));
+    let r = r - (24578 & ((r.wrapping_sub(24578) >> 63).wrapping_sub(1)));
+    let r = r - (12289 & ((r.wrapping_sub(12289) >> 63).wrapping_sub(1)));
+    (r | (pair.wrapping_sub(61445) >> 63).wrapping_sub(1)) as u16
 }
 
-/// A draw `t` (a 16-bit big-endian word) is rejected iff `t >= 5q = 61445`; otherwise it is
-/// accepted as `t mod q`. `5q < 2^16`, so this fits a `u16`.
 const REJECT_THRESHOLD: u16 = 5 * Q;
 
-/// Variable-time hash-to-point for **verification** (Falcon `hash_to_point_vartime`).
-///
-/// The verifier hashes `nonce ‖ message`, which is fully public - there is no secret to
-/// protect, so the constant-time oversampling + sorting-network compaction of
-/// [`hash_to_point_ct`] is unnecessary work here. The reference verifier `Zf(verify)` itself
-/// uses the variable-time rejection sampler.
-///
-/// [`handle_hash_to_point_bytes_pair`] already maps every 16-bit draw to either its reduced
-/// value in `[0, q)` or the sentinel `0xffff` (raw draw `>= 5q = 61445`). Accepted values are
-/// `< q < 0x8000`, so they can never collide with the sentinel. This streams the SIMD-reduced
-/// XOF output and collects the first `N` non-sentinel coefficients **in stream order**, which is
-/// exactly what the constant-time variant computes - bit-for-bit identical `c` - but without the
-/// `tt1` oversampling buffer or the p-loop conditional-move network.
-///
-/// # Parameters
-/// - `extracted`: The squeezed SHAKE256 stream, as a slice of `u64` (4 big-endian draws each).
-/// - `x`: Output polynomial coefficients (as `[u16; N]`), filled with the `N` accepted draws.
-///
-/// # Panics (debug only)
-/// The caller must squeeze enough draws to accept `N` coefficients; with the oversampled buffer
-/// this is statistically guaranteed (see `shake_extract`). Reaching the end of `extracted`
-/// before `N` acceptances would index out of bounds.
-#[inline(always)]
-pub fn hash_to_point_vartime(extracted: &[u64], x: &mut [u16; N]) {
-    let x_ptr = x.as_mut_ptr();
-
-    unsafe {
-        let ex_ptr = extracted.as_ptr();
-        let mut count = 0usize;
-        let mut u = 0usize;
-
-        loop {
-            let swapped = swap_byte_pairs(*ex_ptr.add(u));
-
-            // 4 big-endian draws per word, low lane first (stream order). Unlike the constant-time
-            // path, the vartime sampler is already branchy, so accept/reduce directly: a draw
-            // `t < 5q` is accepted as `t mod q` (LLVM lowers the constant `% Q` to a multiply-by-
-            // reciprocal, ~4 instructions), and `t >= 5q` is simply skipped. This avoids the
-            // 20-instruction branchless reduction + sentinel that `handle_hash_to_point_bytes_pair`
-            // needs for constant-time. Identical challenge.
-            let t0 = (swapped & 0xffff) as u16;
-            if t0 < REJECT_THRESHOLD {
-                *x_ptr.add(count) = t0 % Q;
+/// Append accepted draws in stream order, stopping at N or the end of the slice.
+fn append_draws(extracted: &[u64], x: &mut [u16; N], mut count: usize) -> usize {
+    for &word in extracted {
+        let swapped = swap_byte_pairs(word);
+        for shift in [0, 16, 32, 48] {
+            let draw = (swapped >> shift) as u16;
+            if draw < REJECT_THRESHOLD {
+                x[count] = draw % Q;
                 count += 1;
                 if count == N {
-                    break;
+                    return count;
                 }
             }
-            let t1 = ((swapped >> 0x10) & 0xffff) as u16;
-            if t1 < REJECT_THRESHOLD {
-                *x_ptr.add(count) = t1 % Q;
-                count += 1;
-                if count == N {
-                    break;
-                }
-            }
-            let t2 = ((swapped >> 0x20) & 0xffff) as u16;
-            if t2 < REJECT_THRESHOLD {
-                *x_ptr.add(count) = t2 % Q;
-                count += 1;
-                if count == N {
-                    break;
-                }
-            }
-            let t3 = (swapped >> 0x30) as u16;
-            if t3 < REJECT_THRESHOLD {
-                *x_ptr.add(count) = t3 % Q;
-                count += 1;
-                if count == N {
-                    break;
-                }
-            }
-
-            u += 1;
         }
+    }
+    count
+}
+
+/// Sample a finite public SHAKE stream. Panics if fewer than N draws are accepted.
+/// Verification uses a resumable stream instead.
+pub fn hash_to_point_vartime(extracted: &[u64], x: &mut [u16; N]) {
+    assert_eq!(append_draws(extracted, x, 0), N, "insufficient SHAKE draws");
+}
+
+/// The initial batch ends on a rate boundary. Continue with the next permutation
+/// if needed, preserving all coefficients already accepted.
+pub(crate) fn sample_stream(ctx: &mut [u64; 26], first: &[u64], x: &mut [u16; N]) {
+    let mut count = append_draws(first, x, 0);
+    while count < N {
+        crate::shake256::process_block(ctx);
+        count = append_draws(&ctx[..crate::constants::SHAKE256_RATE_WORDS], x, count);
     }
 }
 
@@ -119,6 +71,7 @@ pub fn hash_to_point_vartime(extracted: &[u64], x: &mut [u16; N]) {
 /// A/B equivalence test.
 #[inline(always)]
 pub fn hash_to_point_ct(extracted: &[u64], x: &mut [u16; N], tt1: &mut [u16; N]) {
+    assert!(extracted.len() >= crate::constants::SHAKE_EXTRACT_OUT_CAPACITY_WORDS);
     let x_ptr = x.as_mut_ptr();
     let tt1_ptr = tt1.as_mut_ptr();
 
@@ -170,7 +123,7 @@ pub fn hash_to_point_ct(extracted: &[u64], x: &mut [u16; N], tt1: &mut [u16; N])
         let swapped = swap_byte_pairs(raw) & 0xffff;
         let lane = swapped as u64;
 
-        *tt1_ptr.add(out_base + 0xc) = handle_hash_to_point_bytes_pair(lane);
+        *tt1_ptr.add(out_base) = handle_hash_to_point_bytes_pair(lane);
     }
 
     let mut p = 1;
@@ -183,7 +136,7 @@ pub fn hash_to_point_ct(extracted: &[u64], x: &mut [u16; N], tt1: &mut [u16; N])
             // skip first round if u < p
             loop {
                 // Update v (unsigned arithmetic, subtract mk)
-                v -= (*x_ptr.add(u) >> 0xf) - 1;
+                v = v.wrapping_sub((*x_ptr.add(u) >> 15).wrapping_sub(1));
                 u += 1;
 
                 if u == p {
@@ -196,13 +149,13 @@ pub fn hash_to_point_ct(extracted: &[u64], x: &mut [u16; N], tt1: &mut [u16; N])
                 let sv: u16 = *x_ptr.add(u);
                 let j = u as u16 - v;
                 // mk = (sv >> 15) - 1
-                let mut mk = (sv >> 0xf) - 1;
+                let mut mk = (sv >> 15).wrapping_sub(1);
 
                 // update v (unsigned arithmetic, subtract mk)
-                v -= mk;
+                v = v.wrapping_sub(mk);
 
                 // adjust mk with new condition (same shift as before but in uint256)
-                mk &= 0 - (((j & p as u16) + 0x1ff) >> 0x9);
+                mk &= 0u16.wrapping_sub(((j & p as u16) + 0x1ff) >> 0x9);
 
                 let xi = u - p;
                 let dv = *x_ptr.add(xi);
@@ -223,11 +176,11 @@ pub fn hash_to_point_ct(extracted: &[u64], x: &mut [u16; N], tt1: &mut [u16; N])
                 let tt1i = u - N;
                 let sv = *tt1_ptr.add(tt1i);
                 let j = u as u16 - v;
-                let mut mk = (sv >> 0xf) - 1;
+                let mut mk = (sv >> 15).wrapping_sub(1);
 
-                v -= mk;
+                v = v.wrapping_sub(mk);
 
-                mk &= 0 - (((j & p as u16) + 0x1ff) >> 0x9);
+                mk &= 0u16.wrapping_sub(((j & p as u16) + 0x1ff) >> 0x9);
 
                 let xi = u - p;
                 let dv = *x_ptr.add(xi);
@@ -254,11 +207,11 @@ pub fn hash_to_point_ct(extracted: &[u64], x: &mut [u16; N], tt1: &mut [u16; N])
                     let u_sub_n = u - N;
                     let sv = *tt1_ptr.add(u_sub_n);
                     let j = u as u16 - v;
-                    let mut mk = (sv >> 0xf) - 1;
+                    let mut mk = (sv >> 15).wrapping_sub(1);
 
-                    v = v - mk;
+                    v = v.wrapping_sub(mk);
 
-                    mk &= 0 - (((j & p as u16) + 0x1ff) >> 0x9);
+                    mk &= 0u16.wrapping_sub(((j & p as u16) + 0x1ff) >> 0x9);
 
                     let dvi = u_sub_n - p;
                     let dv = *tt1_ptr.add(dvi);
@@ -383,18 +336,17 @@ unsafe fn radix8_pass_fwd(ptr: *mut u16, k: usize) {
     }
 }
 
-/// Computes the Number Theoretic Transform (NTT) on a polynomial in-place.
-///
-/// Radix-8 (3-stage-merged) Cooley–Tukey transform using Montgomery multiplication: 9 radix-2
-/// stages collapse into 3 register-resident passes. The lazy butterflies leave values un-reduced
-/// (`< 4q`); a single `% q` pass between the radix-8 passes brings them back to `[0, q)` before they
-/// could exceed `u16`. The final pass leaves the output `< 4q`, which the pointwise Montgomery
-/// multiply that follows reduces.
-///
-/// # Arguments
-/// * `p` - A mutable slice representing the polynomial coefficients.
-#[inline(always)]
+/// Forward transform on canonical residues. Output is canonical for direct use by mq_intt.
 pub fn mq_ntt(p: &mut [u16; N]) {
+    mq_ntt_lazy(p);
+    for value in p {
+        *value %= Q;
+    }
+}
+
+/// Output is below 4q. Internal callers immediately reduce it via Montgomery multiplication.
+#[inline(always)]
+fn mq_ntt_lazy(p: &mut [u16; N]) {
     unsafe {
         let ptr = p.as_mut_ptr();
 
@@ -594,7 +546,7 @@ pub fn mq_poly_sub(f: &mut [u16; N], g: &[u16; N]) {
 /// * `pubkey` - A mutable slice of the Falcon public key. The result is stored here.
 #[inline(always)]
 pub fn to_ntt_monty(pubkey: &mut [u16; N]) {
-    mq_ntt(pubkey);
+    mq_ntt_lazy(pubkey);
     mq_poly_tomonty(pubkey);
 }
 
@@ -620,17 +572,17 @@ pub fn distance(s1: &[u16; N], s2: &[u16; N]) -> u32 {
         for i in 0..N {
             let z: u32 = sign_extend_u16_to_u32(*s1_ptr.add(i));
 
-            s += z * z;
+            s = s.wrapping_add(z.wrapping_mul(z));
             ng |= s;
 
             let z: u32 = sign_extend_u16_to_u32(*s2_ptr.add(i));
 
-            s += z * z;
+            s = s.wrapping_add(z.wrapping_mul(z));
             ng |= s;
         }
     }
 
-    ng = 0 - (ng >> 0x1f);
+    ng = (ng >> 31).wrapping_neg();
 
     s | ng
 }
@@ -713,72 +665,45 @@ pub fn mq_decode(x: &mut [u16; N], input: &[u8; FALCON_PK_SIZE], offset: usize) 
 /// # Returns
 /// A tuple containing:
 ///   - The decoded vector as `[u16; N]`
-///   - The number of bytes read from the buffer.
+///   - The number of bytes read, or zero on failure. Callers must check the length.
 pub fn comp_decode(input: &[u8]) -> ([u16; N], usize) {
-    let in_max = input.len();
     let mut out = [0u16; N];
-    let mut v = 0;
-    let mut acc = 0;
-    let mut acc_len = 0;
-    let mut u = 0;
-    let in_ptr = (*input).as_ptr();
+    let mut v = 0usize;
+    let mut acc = 0u16;
+    let mut acc_len = 0u32;
 
-    v = loop {
-        if v < in_max {
-            unsafe {
-                acc = (acc << 0x8) | (*in_ptr.add(v) as u16);
+    for coefficient in &mut out {
+        let Some(&byte) = input.get(v) else { return ([0; N], 0); };
+        v += 1;
+        acc = (acc << 8) | u16::from(byte);
+        let b = acc >> acc_len;
+        let mut magnitude = b & 0x7f;
+        let negative = b & 0x80 != 0;
+        loop {
+            if acc_len == 0 {
+                let Some(&byte) = input.get(v) else { return ([0; N], 0); };
+                v += 1;
+                acc = (acc << 8) | u16::from(byte);
+                acc_len = 8;
             }
-            v += 1;
-
-            let b = acc >> acc_len;
-            let mut m = b & 0x7f;
-            let s = b & 0x80;
-
-            v = loop {
-                if acc_len == 0 {
-                    if v < in_max {
-                        unsafe {
-                            acc = (acc << 0x8) | (*in_ptr.add(v) as u16);
-                        }
-                        v += 1;
-                        acc_len = 8;
-                    } else {
-                        break 0;
-                    }
-                }
-
-                acc_len -= 1;
-
-                if (acc >> acc_len) & 1 != 0 {
-                    break v;
-                }
-
-                m += 0x80;
-
-                if m > 2047 {
-                    break 0;
-                }
-            };
-
-            if m == 0 && s != 0 {
-                break 0;
+            acc_len -= 1;
+            if (acc >> acc_len) & 1 != 0 {
+                break;
             }
-
-            // m | -m
-            out[u] = if s == 0 { m } else { 0 - m };
-
-            u += 1;
-
-            if u == N {
-                break v;
+            magnitude += 128;
+            if magnitude > 2047 {
+                return ([0; N], 0);
             }
-
-            continue;
         }
-
-        break 0;
-    };
-
+        if negative && magnitude == 0 {
+            return ([0; N], 0);
+        }
+        *coefficient = if negative { magnitude.wrapping_neg() } else { magnitude };
+    }
+    // The compressed encoding requires all unused low bits to be zero.
+    if acc & ((1u16 << acc_len) - 1) != 0 {
+        return ([0; N], 0);
+    }
     (out, v)
 }
 
@@ -801,7 +726,7 @@ pub fn verify_raw(c0: &mut [u16; N], s2: &[u16; N], h: &[u16; N], s1: &mut [u16;
         for i in 0..N {
             let ptr = s2_ptr.add(i);
 
-            *s1_ptr.add(i) = *ptr + (Q & (0 - (*ptr >> 0xf)));
+            *s1_ptr.add(i) = (*ptr).wrapping_add(Q & (*ptr >> 15).wrapping_neg());
         }
     }
 
@@ -812,7 +737,7 @@ pub fn verify_raw(c0: &mut [u16; N], s2: &[u16; N], h: &[u16; N], s1: &mut [u16;
     // dependency) and interleaving the branchless Montgomery reduction defeats vectorization and
     // measures ~+5% instructions on a callgrind run.
 
-    mq_ntt(s1);
+    mq_ntt_lazy(s1);
     mq_poly_montymul_ntt(s1, h);
     mq_intt(s1);
 
@@ -828,7 +753,7 @@ pub fn verify_raw(c0: &mut [u16; N], s2: &[u16; N], h: &[u16; N], s1: &mut [u16;
 
         for i in 0..N {
             let v = mq_sub(*s1_ptr.add(i), *c0_ptr.add(i));
-            *s1_ptr.add(i) = v - (Q & (0 - (q_shr_1 - v >> 0xf)));
+            *s1_ptr.add(i) = v.wrapping_sub(Q & (q_shr_1.wrapping_sub(v) >> 15).wrapping_neg());
         }
     }
 
@@ -878,17 +803,11 @@ pub fn pk_to_ntt_fmt(pk: &[u8; FALCON_PK_SIZE]) -> [u16; N] {
 /// # Returns
 /// `true` if the signature is valid, otherwise `false`.
 ///
-/// # Panics
-/// Panics if the public key is invalid.
-/// Panics if the signature len is invalid.
-/// Panics if fails decoding signature.
-/// Panics if the nonce + message len is invalid (0 len message).
+/// Requires a trusted preprocessed key and a 40-byte nonce followed by a nonempty message.
 pub fn verify(nonce_msg: &[u8], sig: &[u8], pk_ntt_fmt: &[u16; N]) -> bool {
     let sig_len = sig.len();
 
-    // sig must have a minimum length of 42 bytes
-    // sig type must have the correct sig length in the pub key
-    if sig_len < 1 || sig_len > SIG_COMP_MAXSIZE as usize || nonce_msg.len() == NONCE_LEN as usize {
+    if sig_len < 1 || sig_len > SIG_COMP_MAXSIZE as usize || nonce_msg.len() <= NONCE_LEN as usize {
         return false;
     }
 
@@ -915,7 +834,7 @@ pub fn verify(nonce_msg: &[u8], sig: &[u8], pk_ntt_fmt: &[u16; N]) -> bool {
 
     // Verification input is public - use the variable-time rejection sampler (Falcon's verify
     // path), not the constant-time sorting network. Produces the identical challenge `c`.
-    hash_to_point_vartime(&extracted, &mut hash_nonce_msg);
+    sample_stream(&mut shake_ctx, &extracted, &mut hash_nonce_msg);
 
     let mut s1 = [0u16; N];
 

@@ -2,7 +2,7 @@
 pub mod tests {
     use crate::{
         constants::N,
-        falcon512::{comp_decode, pk_to_ntt_fmt, verify},
+        falcon512::{pk_to_ntt_fmt, verify},
         tests::test_utils::{get_valid_test_vector, mutation_utils::*},
     };
 
@@ -11,20 +11,9 @@ pub mod tests {
         assert_ne!(orig, mutated, "Mutation did not change the data!");
     }
 
-    /// A mutated signature may legitimately verify if it is merely a different *encoding* of the
-    /// same coefficient vector - Falcon's compressed format has unused trailing bits that
-    /// `comp_decode` does not constrain, so flipping one yields the same decoded `s2`. That is not a
-    /// forgery. A mutation that verifies as a **distinct** decoded vector would be, so this asserts
-    /// the mutation either rejects or decodes identically to the original signature.
     fn assert_not_forgery(msg: &[u8], mutated: &[u8], pk_ntt: &[u16; N], sig: &[u8], label: &str) {
-        if verify(msg, mutated, pk_ntt) {
-            let (decoded_mut, _) = comp_decode(mutated);
-            let (decoded_sig, _) = comp_decode(sig);
-            assert_eq!(
-                decoded_mut, decoded_sig,
-                "{label}: a mutated signature verified as a DISTINCT vector (forgery)"
-            );
-        }
+        assert_ne!(mutated, sig);
+        assert!(!verify(msg, mutated, pk_ntt), "{label}: accepted changed signature");
     }
 
     #[test]

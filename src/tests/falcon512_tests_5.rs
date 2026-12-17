@@ -184,6 +184,7 @@ pub mod tests {
         ];
         let pk_ntt_fmt = pk_to_ntt_fmt(&pk);
 
+        assert!(crate::falcon512::verify(&nonce_msg, &sig, &pk_ntt_fmt));
         let res = verify_distance(&nonce_msg, &sig, &pk_ntt_fmt);
         assert_eq!(res, 28725720);
     }
@@ -372,6 +373,7 @@ pub mod tests {
         ];
         let pk_ntt_fmt = pk_to_ntt_fmt(&pk);
 
+        assert!(crate::falcon512::verify(&nonce_msg, &sig, &pk_ntt_fmt));
         let res = verify_distance(&nonce_msg, &sig, &pk_ntt_fmt);
         assert_eq!(res, 29175039);
     }
@@ -563,6 +565,7 @@ pub mod tests {
         ];
         let pk_ntt_fmt = pk_to_ntt_fmt(&pk);
 
+        assert!(crate::falcon512::verify(&nonce_msg, &sig, &pk_ntt_fmt));
         let res = verify_distance(&nonce_msg, &sig, &pk_ntt_fmt);
         assert_eq!(res, 27837555);
     }
@@ -755,6 +758,7 @@ pub mod tests {
         ];
         let pk_ntt_fmt = pk_to_ntt_fmt(&pk);
 
+        assert!(crate::falcon512::verify(&nonce_msg, &sig, &pk_ntt_fmt));
         let res = verify_distance(&nonce_msg, &sig, &pk_ntt_fmt);
         assert_eq!(res, 27215955);
     }
@@ -949,6 +953,7 @@ pub mod tests {
         ];
         let pk_ntt_fmt = pk_to_ntt_fmt(&pk);
 
+        assert!(crate::falcon512::verify(&nonce_msg, &sig, &pk_ntt_fmt));
         let res = verify_distance(&nonce_msg, &sig, &pk_ntt_fmt);
         assert_eq!(res, 27562757);
     }
@@ -1145,6 +1150,7 @@ pub mod tests {
         ];
         let pk_ntt_fmt = pk_to_ntt_fmt(&pk);
 
+        assert!(crate::falcon512::verify(&nonce_msg, &sig, &pk_ntt_fmt));
         let res = verify_distance(&nonce_msg, &sig, &pk_ntt_fmt);
         assert_eq!(res, 29472275);
     }
@@ -1343,6 +1349,7 @@ pub mod tests {
         ];
         let pk_ntt_fmt = pk_to_ntt_fmt(&pk);
 
+        assert!(crate::falcon512::verify(&nonce_msg, &sig, &pk_ntt_fmt));
         let res = verify_distance(&nonce_msg, &sig, &pk_ntt_fmt);
         assert_eq!(res, 29575767);
     }
@@ -1542,6 +1549,7 @@ pub mod tests {
         ];
         let pk_ntt_fmt = pk_to_ntt_fmt(&pk);
 
+        assert!(crate::falcon512::verify(&nonce_msg, &sig, &pk_ntt_fmt));
         let res = verify_distance(&nonce_msg, &sig, &pk_ntt_fmt);
         assert_eq!(res, 28279296);
     }
@@ -1743,6 +1751,7 @@ pub mod tests {
         ];
         let pk_ntt_fmt = pk_to_ntt_fmt(&pk);
 
+        assert!(crate::falcon512::verify(&nonce_msg, &sig, &pk_ntt_fmt));
         let res = verify_distance(&nonce_msg, &sig, &pk_ntt_fmt);
         assert_eq!(res, 28263544);
     }
@@ -1946,6 +1955,7 @@ pub mod tests {
         ];
         let pk_ntt_fmt = pk_to_ntt_fmt(&pk);
 
+        assert!(crate::falcon512::verify(&nonce_msg, &sig, &pk_ntt_fmt));
         let res = verify_distance(&nonce_msg, &sig, &pk_ntt_fmt);
         assert_eq!(res, 29211292);
     }

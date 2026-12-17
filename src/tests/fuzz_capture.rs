@@ -1,7 +1,4 @@
-//! Heavy on-demand forgery-resistance check (millions of single-bit-flip / byte-swap mutations of a
-//! valid signature). It asserts the security property the fast fuzz tests assert in miniature: a
-//! mutation may verify only if it decodes to the **same** coefficient vector (a benign re-encoding of
-//! unused bits); a verifying **distinct** vector would be a forgery. Run with:
+//! Reject changed encodings, including mutations of unused bits.
 //!   cargo test --release capture_accepts -- --ignored --nocapture
 #[cfg(test)]
 mod tests {
@@ -66,7 +63,7 @@ mod tests {
         println!("== {trials} trials each ==");
         println!("bit-flip  accepted: same-vector(re-encoding)={flip_same}  distinct-vector={flip_diff}");
         println!("byte-swap accepted: same-vector(re-encoding)={swap_same}  distinct-vector={swap_diff}");
-        // A benign re-encoding is fine; a DISTINCT vector that verifies would be the thing to scrutinize.
+        assert_eq!(flip_same + swap_same, 0, "accepted noncanonical encoding");
         assert_eq!(flip_diff, 0, "a bit-flip produced a DISTINCT verifying vector");
         assert_eq!(swap_diff, 0, "a byte-swap produced a DISTINCT verifying vector");
     }

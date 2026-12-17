@@ -75,7 +75,7 @@ pub fn verify_distance(nonce_msg: &[u8], sig: &[u8], pk_ntt_fmt: &[u16; N]) -> u
 
     let mut hash_nonce_msg = [0u16; N];
 
-    // Mirror the production `verify` path: 9-block squeeze + variable-time hash-to-point.
+    // Keep the nine-block batch here to cross-check the streaming verifier.
     sample_stream(&mut shake_ctx, &extracted, &mut hash_nonce_msg);
 
     let mut s1 = [0u16; N];

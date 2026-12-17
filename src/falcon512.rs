@@ -3,7 +3,7 @@ use crate::{
         errors::E_INVALID_PUBLIC_KEY, FALCON_PK_SIZE, GMB, IGMB, LOGN, M, N, NONCE_LEN,
         OVER_SAMPLING, Q, R2, SIG_COMP_MAXSIZE,
     },
-    shake256::{shake_extract_vartime, shake_flip, shake_inject},
+    shake256::{shake_flip, shake_inject},
     utils::{mq_montymul, mq_sub, revert, sign_extend_u16_to_u32, swap_byte_pairs},
 };
 
@@ -26,7 +26,23 @@ const REJECT_THRESHOLD: u16 = 5 * Q;
 
 /// Append accepted draws in stream order, stopping at N or the end of the slice.
 fn append_draws(extracted: &[u64], x: &mut [u16; N], mut count: usize) -> usize {
-    for &word in extracted {
+    let mut words = extracted.iter();
+    // With four free slots no individual draw can overrun the output.
+    while count <= N - 4 {
+        let Some(&word) = words.next() else {
+            return count;
+        };
+        let swapped = swap_byte_pairs(word);
+        for shift in [0, 16, 32, 48] {
+            let draw = (swapped >> shift) as u16;
+            x[count] = draw % Q;
+            count += usize::from(draw < REJECT_THRESHOLD);
+        }
+    }
+    if count == N {
+        return count;
+    }
+    for &word in words {
         let swapped = swap_byte_pairs(word);
         for shift in [0, 16, 32, 48] {
             let draw = (swapped >> shift) as u16;
@@ -826,15 +842,9 @@ pub fn verify(nonce_msg: &[u8], sig: &[u8], pk_ntt_fmt: &[u16; N]) -> bool {
     shake_inject(&mut shake_ctx, &nonce_msg);
     shake_flip(&mut shake_ctx);
 
-    // Squeeze only the 9 rate blocks the variable-time sampler needs (Finding B), not the 11 the
-    // constant-time oversample required.
-    let extracted = shake_extract_vartime(&mut shake_ctx);
-
     let mut hash_nonce_msg = [0u16; N];
-
-    // Verification input is public - use the variable-time rejection sampler (Falcon's verify
-    // path), not the constant-time sorting network. Produces the identical challenge `c`.
-    sample_stream(&mut shake_ctx, &extracted, &mut hash_nonce_msg);
+    // Consume whole SHAKE rate blocks directly until N public draws are accepted.
+    sample_stream(&mut shake_ctx, &[], &mut hash_nonce_msg);
 
     let mut s1 = [0u16; N];
 

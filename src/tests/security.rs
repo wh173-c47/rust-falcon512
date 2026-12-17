@@ -128,3 +128,46 @@ fn exhaustive_fixture() {
     }
     println!("{} flips and {swaps} distinct-byte swaps", sig.len() * 8);
 }
+
+#[test]
+#[ignore = "exhaustive Montgomery domain; run in release mode"]
+fn exhaustive_montgomery() {
+    // Independent ordinary modular multiplication by R^-1 mod Q.
+    const R_INV: u32 = 2304;
+    assert_eq!((65536 * R_INV) % u32::from(Q), 1);
+    for b in 0..Q {
+        let factor = (u32::from(b) * R_INV) % u32::from(Q);
+        for a in 0..=u16::MAX {
+            let expected = ((u32::from(a) * factor) % u32::from(Q)) as u16;
+            assert_eq!(crate::utils::mq_montymul(a, b), expected, "a={a} b={b}");
+        }
+    }
+}
+
+#[test]
+fn sampler_matches_scalar_across_word_and_rate_boundaries() {
+    let mut words = [0u64; SHAKE_EXTRACT_OUT_CAPACITY_WORDS];
+    for rejected in 0..=205 {
+        // Vary the position of the final acceptance and include both sides of 5q.
+        for (i, word) in words.iter_mut().enumerate() {
+            *word = 0;
+            for k in 0..4 {
+                let j = 4 * i + k;
+                let x = if j < rejected {
+                    5 * Q
+                } else if j % 3 == 0 {
+                    5 * Q - 1
+                } else {
+                    j as u16
+                };
+                *word |= u64::from(x.swap_bytes()) << (16 * k);
+            }
+        }
+        let mut got = [0; N];
+        hash_to_point_vartime(&words, &mut got);
+        for (i, &v) in got.iter().enumerate() {
+            let j = rejected + i;
+            assert_eq!(v, if j % 3 == 0 { Q - 1 } else { j as u16 });
+        }
+    }
+}

@@ -1,6 +1,6 @@
 use crate::constants::{
-    M, SHAKE256_RATE, SHAKE256_RATE_WORDS, SHAKE_EXTRACT_OUT_CAPACITY_WORDS, SHAKE_ROUND_CONSTANTS,
-    SHAKE_VARTIME_BLOCKS, SHAKE_VARTIME_WORDS,
+    SHAKE256_RATE, SHAKE256_RATE_WORDS, SHAKE_EXTRACT_OUT_CAPACITY_WORDS, SHAKE_ROUND_CONSTANTS,
+    SHAKE_VARTIME_WORDS,
 };
 
 /// Performs the Theta and Rho steps (step 1) of the Keccak permutation.
@@ -506,49 +506,15 @@ pub fn process_block(shake_ctx: &mut [u64; 26]) {
     }
 }
 
-/// Absorbs one full 136-byte block into the Keccak state using direct field access.
-///
-/// # Parameters
-/// - `shake_ctx`: The mutable SHAKE256 state array (26 `u64` words).
-/// - `input_block`: The input data block to absorb (must be exactly 136 bytes).
-///
-/// # Panics
-/// Panics if `input_block.len()` is not equal to 136.
+/// Absorb a complete rate block as little-endian lanes at any input alignment.
 #[inline(always)]
-fn absorb_full_block(shake_ctx: &mut [u64; 26], input_ptr: *const u8) {
-    // fn absorb_full_block(shake_ctx: &mut [u64; 26], input_block: &[u8]) {
-    unsafe {
-        let shake_ptr = shake_ctx.as_mut_ptr();
-        let shake_ptr_u128 = shake_ptr as *mut u128;
-        let input_ptr_u128 = input_ptr as *const u128;
-
-        // Process first 16 lanes (8 u128 values = 128 bytes) in pairs using u128 XOR
-        // This reduces operations from 17 u64 XORs (16 + 1) to 8 u128 XORs + 1 u64 XOR
-        *shake_ptr_u128 ^= input_ptr_u128.read_unaligned();
-        *shake_ptr_u128.add(1) ^= input_ptr_u128.add(1).read_unaligned();
-        *shake_ptr_u128.add(2) ^= input_ptr_u128.add(2).read_unaligned();
-        *shake_ptr_u128.add(3) ^= input_ptr_u128.add(3).read_unaligned();
-        *shake_ptr_u128.add(4) ^= input_ptr_u128.add(4).read_unaligned();
-        *shake_ptr_u128.add(5) ^= input_ptr_u128.add(5).read_unaligned();
-        *shake_ptr_u128.add(6) ^= input_ptr_u128.add(6).read_unaligned();
-        *shake_ptr_u128.add(7) ^= input_ptr_u128.add(7).read_unaligned();
-
-        // Handle the last u64 (lane 16, bytes 128-135)
-        *shake_ptr.add(16) ^=
-            u64::from_le_bytes(input_ptr.add(0x80).cast::<[u8; 8]>().read_unaligned());
+fn absorb_full_block(ctx: &mut [u64; 26], block: &[u8]) {
+    for (lane, bytes) in ctx[..SHAKE256_RATE_WORDS].iter_mut().zip(block.chunks_exact(8)) {
+        *lane ^= u64::from_le_bytes(bytes.try_into().unwrap());
     }
 }
 
-/// Injects byte data into the SHAKE256 context.
-///
-/// After this call, consecutive calls are not supported.
-///
-/// # Parameters
-/// - `shake_ctx`: The mutable SHAKE256 state array (26 `u64` words).
-/// - `input`: The input bytes to inject into the state.
-///
-/// # Note
-/// This function does not support consecutive calls; call `shake_flip()` before further extraction or other injection.
+/// Absorb a complete input in one call before shake_flip.
 pub fn shake_inject(shake_ctx: &mut [u64; 26], input: &[u8]) {
     let mut in_len = input.len();
     let mut offset: usize = 0;
@@ -559,7 +525,7 @@ pub fn shake_inject(shake_ctx: &mut [u64; 26], input: &[u8]) {
 
     // processes full blocks using the fast, unrolled path
     while offset != loop_end {
-        absorb_full_block(shake_ctx, input_ptr);
+        absorb_full_block(shake_ctx, &input[offset..offset + rate_usize]);
         process_block(shake_ctx);
 
         offset += rate_usize;
@@ -645,37 +611,19 @@ pub fn shake_flip(shake_ctx: &mut [u64; 26]) {
 /// # Returns
 /// An array of `u64` words, with a length of `SHAKE_EXTRACT_OUT_CAPACITY_WORDS`, containing the extracted output.
 pub fn shake_extract(shake_ctx: &mut [u64; 26]) -> [u64; SHAKE_EXTRACT_OUT_CAPACITY_WORDS] {
-    const SHAKE256_RATE_WORDS: usize = 17;
-
     let mut out = [0u64; SHAKE_EXTRACT_OUT_CAPACITY_WORDS];
-    let mut out_ptr = out.as_mut_ptr();
-    let mut bytes_to_extract = (M << 1) as usize;
-
-    while bytes_to_extract != 0 {
+    for chunk in out.chunks_mut(SHAKE256_RATE_WORDS) {
         process_block(shake_ctx);
-
-        let rate_part = &shake_ctx[..SHAKE256_RATE_WORDS];
-        let bytes_this_run = bytes_to_extract.min(SHAKE256_RATE.into());
-
-        unsafe {
-            core::ptr::copy_nonoverlapping(
-                rate_part.as_ptr() as *const u8,
-                out_ptr as *mut u8,
-                bytes_this_run,
-            );
-
-            out_ptr = (out_ptr as *mut u8).add(bytes_this_run) as *mut u64;
-        }
-
-        bytes_to_extract -= bytes_this_run;
+        chunk.copy_from_slice(&shake_ctx[..chunk.len()]);
     }
-
+    // M = 717 draws. Only the low 16 bits of the final word belong to the stream.
+    out[SHAKE_EXTRACT_OUT_CAPACITY_WORDS - 1] &= 0xffff;
     shake_ctx[25] = 0x0;
 
     out
 }
 
-/// Variable-time squeeze (Finding B): extracts exactly [`SHAKE_VARTIME_BLOCKS`] (9) full Keccak
+/// Variable-time squeeze (Finding B): extracts exactly [`crate::constants::SHAKE_VARTIME_BLOCKS`] (9) full Keccak
 /// rate blocks - enough draws for the variable-time rejection sampler to accept all `N` challenge
 /// coefficients with an overwhelming safety margin - instead of the 11 permutations the
 /// constant-time oversample required.
@@ -692,24 +640,10 @@ pub fn shake_extract(shake_ctx: &mut [u64; 26]) -> [u64; SHAKE_EXTRACT_OUT_CAPAC
 /// `SHAKE_VARTIME_WORDS` (153) squeezed `u64` words = 612 big-endian draws.
 pub fn shake_extract_vartime(shake_ctx: &mut [u64; 26]) -> [u64; SHAKE_VARTIME_WORDS] {
     let mut out = [0u64; SHAKE_VARTIME_WORDS];
-    let out_ptr = out.as_mut_ptr();
-
-    unsafe {
-        let state_ptr = shake_ctx.as_ptr();
-        let mut block = 0usize;
-        let mut word = 0usize;
-
-        while block != SHAKE_VARTIME_BLOCKS {
-            process_block(shake_ctx);
-
-            // Copy the full 17-word (136-byte) rate block.
-            core::ptr::copy_nonoverlapping(state_ptr, out_ptr.add(word), SHAKE256_RATE_WORDS);
-
-            word += SHAKE256_RATE_WORDS;
-            block += 1;
-        }
+    for chunk in out.chunks_exact_mut(SHAKE256_RATE_WORDS) {
+        process_block(shake_ctx);
+        chunk.copy_from_slice(&shake_ctx[..SHAKE256_RATE_WORDS]);
     }
-
     shake_ctx[25] = 0x0;
 
     out

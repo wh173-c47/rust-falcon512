@@ -152,7 +152,7 @@ pub const SHAKE_EXTRACT_OUT_CAPACITY_WORDS: usize = 180;
 // Variable-time squeeze sizing (Finding B). The vartime rejection sampler needs only enough
 // draws to accept N=512 coefficients: expected 512 / (1 - 4091/65536) ≈ 546 draws. Each Keccak
 // rate block yields 17 u64 words = 68 draws. 9 blocks = 612 draws ⇒ E[accepted] ≈ 574, σ ≈ 6,
-// so a short fill is a ~10σ event (never). This drops 2 of the 11 permutations the CT path
+// a short fill triggers a continuation in sample_stream. This drops 2 of the 11 permutations the CT path
 // squeezed (≈ -18% of the Keccak work) while producing the identical challenge.
 //
 // (A streaming squeeze that stops at the exact ~8.03-block average was tried and measured ~+0.4%

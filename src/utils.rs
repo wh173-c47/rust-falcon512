@@ -13,10 +13,10 @@ use crate::constants::{M8, Q, Q0I, R_M8};
 #[inline(always)]
 pub fn mq_montymul(a: u16, b: u16) -> u16 {
     let res: u32 = (a as u32) * (b as u32);
-    let m = res as u16 * Q0I;
+    let m = (res as u16).wrapping_mul(Q0I);
     let t = ((res + m as u32 * Q as u32) >> 0x10) as u16;
 
-    t - ((((t - Q) >> 15) - 1) & Q)
+    t.wrapping_sub(((t.wrapping_sub(Q) >> 15).wrapping_sub(1)) & Q)
 }
 
 /// Performs modular addition: `(a + b) mod Q`.
@@ -29,9 +29,9 @@ pub fn mq_montymul(a: u16, b: u16) -> u16 {
 /// The sum of `a` and `b`, reduced modulo `Q`.
 #[inline(always)]
 pub fn mq_add(a: u16, b: u16) -> u16 {
-    let c = a + b - Q;
+    let c = (a + b).wrapping_sub(Q);
 
-    c + (Q & 0 - (c >> 0xf))
+    c.wrapping_add(Q & (c >> 15).wrapping_neg())
 }
 
 /// Performs modular subtraction: `(a - b) mod Q`.
@@ -44,9 +44,9 @@ pub fn mq_add(a: u16, b: u16) -> u16 {
 /// The result of `a - b`, wrapped mod `Q` if negative.
 #[inline(always)]
 pub fn mq_sub(a: u16, b: u16) -> u16 {
-    let c = a - b;
+    let c = a.wrapping_sub(b);
 
-    c + (Q & 0 - (c >> 0xf))
+    c.wrapping_add(Q & (c >> 15).wrapping_neg())
 }
 
 /// Swaps byte pairs in a 64-bit value using the provided masks.

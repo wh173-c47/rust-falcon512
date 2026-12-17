@@ -1,6 +1,6 @@
 [package]
 name = "falcon512_rs"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2021"
 description = "Pure Rust implementation of Falcon-512 signature scheme"
 license = "Apache-2.0"

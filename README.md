@@ -75,7 +75,7 @@ assert!(valid);
 
 ## Benchmarks
 
-The measurements below are historical. See [VERIFY_BENCHMARKS.md](VERIFY_BENCHMARKS.md) for the security-fixed baseline and the optimized verifier.
+See [VERIFY_ROUND2.md](VERIFY_ROUND2.md) for the current verifier and [VERIFY_BENCHMARKS.md](VERIFY_BENCHMARKS.md) for the first pass. Measurements below are historical.
 
 The primary benchmark is **deterministic and CPU-load-agnostic**: it counts the exact number of
 instructions executed by `verify` under valgrind/callgrind (via `iai-callgrind`).

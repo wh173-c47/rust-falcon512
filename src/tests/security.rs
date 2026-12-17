@@ -171,3 +171,102 @@ fn sampler_matches_scalar_across_word_and_rate_boundaries() {
         }
     }
 }
+
+#[test]
+fn norm_decision_matches_exact_arithmetic() {
+    fn check(a: &[u16; N], b: &[u16; N]) {
+        let exact: i64 = a.iter().chain(b).map(|&x| i64::from(x as i16).pow(2)).sum();
+        assert_eq!(is_short(a, b), exact <= 34034726);
+    }
+    let mut a = [0; N];
+    let b = [0; N];
+    // Exactly the bound, then one above.
+    a[..4].copy_from_slice(&[5833, 102, 12, 17]);
+    assert_eq!(distance(&a, &b), 34034726);
+    check(&a, &b);
+    a[4] = 1;
+    check(&a, &b);
+    for value in [0, 1, 257, 258, 5833, 5834, 6144, 32767, 32768, 65535] {
+        let mut a = [0; N];
+        a[19] = value;
+        check(&a, &b);
+        check(&[value; N], &[value; N]);
+    }
+}
+
+#[test]
+fn decoder_crosses_windows_and_rejects_bad_codes() {
+    // Independent MSB-first encoder for all eight alignments and each legal unary length.
+    for offset in 0..8 {
+        for high in 0..=16 {
+            let mut bits = Vec::new();
+            let mut expected = [0u16; N];
+            for (i, dst) in expected.iter_mut().enumerate() {
+                let h = match i {
+                    0 => (offset + 3) & 7, // five headers consume 45 bits
+                    5..=9 => high,
+                    510 | 511 => 15,
+                    _ => 0,
+                };
+                let low = (i % 127 + 1) as u16;
+                let mag = h * 128 + low;
+                let neg = i % 2 == 1;
+                *dst = if neg { mag.wrapping_neg() } else { mag };
+                bits.push(neg);
+                for k in (0..7).rev() {
+                    bits.push((low >> k) & 1 != 0);
+                }
+                bits.extend(std::iter::repeat(false).take(h as usize));
+                bits.push(true);
+            }
+            let mut bytes = vec![0u8; bits.len().div_ceil(8)];
+            for (i, bit) in bits.into_iter().enumerate() {
+                bytes[i / 8] |= u8::from(bit) << (7 - i % 8);
+            }
+            let (decoded, n) = comp_decode(&bytes);
+            if high == 16 {
+                assert_eq!(n, 0);
+            } else {
+                assert_eq!(n, bytes.len());
+                assert_eq!(decoded, expected);
+                assert_eq!(comp_decode(&bytes[..bytes.len() - 1]).1, 0);
+                bytes.push(255);
+                assert_eq!(comp_decode(&bytes), (expected, n));
+            }
+        }
+    }
+    let mut zero = [0u8; 576];
+    for i in 0..N {
+        let j = i * 9 + 8;
+        zero[j / 8] |= 128 >> (j % 8);
+    }
+    assert_eq!(comp_decode(&zero), ([0; N], 576));
+    for i in 0..N {
+        let mut invalid = zero;
+        invalid[i * 9 / 8] |= 128 >> (i * 9 % 8);
+        assert_eq!(comp_decode(&invalid).1, 0);
+    }
+}
+
+#[test]
+fn minimum_size_codes_at_all_positions() {
+    // All nonnegative and negative magnitudes, including both extrema.
+    let mut bits = [0u8; 576];
+    let mut values = [0u16; N];
+    for (i, dst) in values.iter_mut().enumerate() {
+        let v = (i % 255) as i16 - 127;
+        *dst = v as u16;
+        let code = (u16::from(v < 0) << 8) | (v.unsigned_abs() << 1) | 1;
+        for j in 0..9 {
+            let at = 9 * i + j;
+            bits[at / 8] |= (((code >> (8 - j)) & 1) as u8) << (7 - at % 8);
+        }
+    }
+    assert_eq!(comp_decode(&bits), (values, 576));
+    for i in 0..N {
+        let mut bad = bits;
+        let at = 9 * i + 8;
+        bad[at / 8] ^= 128 >> (at % 8);
+        assert_eq!(comp_decode(&bad).1, 0);
+    }
+}
